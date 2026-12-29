@@ -43,30 +43,33 @@ function parseCookies(header) {
   (header || '').split(';').forEach((part) => {
     const idx = part.indexOf('=');
     if (idx === -1) return;
-    out[part.slice(0, idx).trim()] = decodeURIComponent(part.slice(idx + 1).trim());
+    try { out[part.slice(0, idx).trim()] = decodeURIComponent(part.slice(idx + 1).trim()); } catch { /* Ignore malformed cookies. */ }
   });
   return out;
 }
 
-function getPortalStudentId(req) {
+async function getPortalStudentId(req, pool) {
   const raw = parseCookies(req.headers.cookie)[PORTAL_COOKIE];
   if (!raw) return null;
   const [studentId, expiresAt, sig] = raw.split('.');
   if (!studentId || !expiresAt || !sig) return null;
-  if (sign(`${studentId}.${expiresAt}`) !== sig) return null;
-  if (Number(expiresAt) <= Date.now()) return null;
+  if (!/^\d+$/.test(expiresAt) || Number(expiresAt) <= Date.now() || !/^[a-f0-9]{64}$/.test(sig)) return null;
+  const { rows } = await pool.query('SELECT password_salt FROM portal_accounts WHERE student_id=$1', [studentId]);
+  if (!rows[0]) return null;
+  const expected = sign(`student:${studentId}.${expiresAt}.${rows[0].password_salt}`);
+  if (!crypto.timingSafeEqual(Buffer.from(expected), Buffer.from(sig))) return null;
   return studentId;
 }
 
-function setPortalSessionCookie(res, studentId) {
+function setPortalSessionCookie(res, studentId, salt) {
   const expiresAt = Date.now() + SESSION_TTL_MS;
-  const value = `${studentId}.${expiresAt}.${sign(`${studentId}.${expiresAt}`)}`;
+  const value = `${studentId}.${expiresAt}.${sign(`student:${studentId}.${expiresAt}.${salt}`)}`;
   res.setHeader('Set-Cookie',
-    `${PORTAL_COOKIE}=${encodeURIComponent(value)}; HttpOnly; Secure; SameSite=Lax; Max-Age=${SESSION_TTL_MS / 1000}; Path=/`);
+    `${PORTAL_COOKIE}=${encodeURIComponent(value)}; HttpOnly; Secure; SameSite=Lax; Max-Age=${SESSION_TTL_MS / 1000}; Path=/portal`);
 }
 
 function clearPortalSessionCookie(res) {
-  res.setHeader('Set-Cookie', `${PORTAL_COOKIE}=; HttpOnly; Secure; SameSite=Lax; Max-Age=0; Path=/`);
+  res.setHeader('Set-Cookie', `${PORTAL_COOKIE}=; HttpOnly; Secure; SameSite=Lax; Max-Age=0; Path=/portal`);
 }
 
 module.exports = { makeAccount, verifyPassword, getPortalStudentId, setPortalSessionCookie, clearPortalSessionCookie };

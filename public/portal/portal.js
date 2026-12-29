@@ -1,7 +1,5 @@
 const WEEKDAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
 
-function money(n) { return '€' + Number(n || 0).toFixed(2); }
-function value(l) { return Number(l.effectiveAmount != null ? l.effectiveAmount : l.amount) || 0; }
 function parseISO(iso) {
   const [y, m, d] = iso.split('-').map(Number);
   return new Date(y, m - 1, d);
@@ -46,6 +44,7 @@ async function doLogin() {
     });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Login failed');
+    document.getElementById('p').value = '';
     boot();
   } catch (e) {
     msg.textContent = e.message;
@@ -97,8 +96,8 @@ function render() {
   document.getElementById('app').innerHTML = `
     <div class="hdr">
       <div>
-        <h1>${student.name}</h1>
-        <span>${student.subject}${student.grade ? ' · ' + student.grade : ''}</span>
+        <h1>${escapeHtml(student.name)}</h1>
+        <span>${escapeHtml(student.subject)}${student.grade ? ' · ' + escapeHtml(student.grade) : ''}</span>
       </div>
       <button class="logout" onclick="doLogout()">Sign out</button>
     </div>
@@ -114,7 +113,7 @@ function render() {
         <div class="row">
           <div class="row-d">${fmtDay(l.date)}</div>
           <div class="row-b">
-            <div class="row-t">${l.time} · ${escapeHtml(l.subject)}</div>
+            <div class="row-t">${escapeHtml(l.time)} · ${escapeHtml(l.subject)}</div>
           </div>
           ${payChip(l)}
         </div>`).join('') : '<div class="empty">Nothing scheduled yet.</div>'}
@@ -141,8 +140,8 @@ function render() {
         <div class="row">
           <div class="row-d">${fmtDay(l.date)}</div>
           <div class="row-b">
-            <div class="row-t">${l.time} · ${escapeHtml(l.subject)}</div>
-            <div class="row-s">${l.status === 'cancelled' ? 'Cancelled' : money(value(l))}</div>
+            <div class="row-t">${escapeHtml(l.time)} · ${escapeHtml(l.subject)}</div>
+            <div class="row-s">${l.status === 'cancelled' ? 'Cancelled' : `${Number(l.duration)} min`}</div>
           </div>
           ${payChip(l)}
         </div>`).join('') : '<div class="empty">No lessons yet.</div>'}

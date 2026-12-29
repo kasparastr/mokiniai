@@ -8,18 +8,23 @@ const portal = require('./portal');
 
 const app = express();
 
-// ---------- Optional password gate ----------
-// A valid session cookie (set by the passwordless /login flow) skips this
-// entirely; otherwise it falls back to the original basic-auth prompt.
-// /portal is a student's own scoped view — a separate login entirely, so it
-// isn't gated by the tutor's password or session at all.
+// All routes are tutor-only except these explicit public endpoints.
+const publicPaths = new Set(['/login', '/login/verify', '/privacy', '/portal',
+  '/portal/index.html', '/portal/portal.js', '/portal/login', '/portal/logout',
+  '/portal/state', '/portal/request']);
+
 function basicAuth(req, res, next) {
-  if (req.path === '/login' || req.path.startsWith('/login/')) return next();
-  if (req.path === '/portal' || req.path.startsWith('/portal/')) return next();
-  if (req.path === '/privacy') return next();
+  res.set({ 'Cache-Control': 'private, no-store', 'Referrer-Policy': 'no-referrer',
+    'X-Frame-Options': 'DENY', 'X-Content-Type-Options': 'nosniff' });
+  if (req.headers['sec-fetch-site'] === 'cross-site' && !['GET','HEAD'].includes(req.method))
+    return res.sendStatus(403);
+  if (publicPaths.has(req.path.replace(/\/$/, ''))) return next();
   if (auth.hasValidSession(req)) return next();
   const password = process.env.APP_PASSWORD;
-  if (!password) return next();
+  if (!password || !password.trim()) {
+    if (req.path === '/' && auth.isConfigured()) return res.redirect('/login');
+    return res.status(401).send('Tutor authentication required');
+  }
   const header = req.headers.authorization || '';
   const token = header.split(' ')[1] || '';
   let decoded = '';
@@ -30,7 +35,8 @@ function basicAuth(req, res, next) {
   }
   const idx = decoded.indexOf(':');
   const provided = idx >= 0 ? decoded.slice(idx + 1) : '';
-  if (provided === password) return next();
+  if (/^Basic /i.test(header) && Buffer.byteLength(provided) === Buffer.byteLength(password)
+      && crypto.timingSafeEqual(Buffer.from(provided), Buffer.from(password))) return next();
   res.set('WWW-Authenticate', 'Basic realm="Tutoring Tracker"');
   return res.status(401).send('Authentication required');
 }
@@ -739,7 +745,9 @@ app.post('/api/reset', (req, res) => {
 app.post('/api/students/:id/portal-account', (req, res) => {
   mutate(res, async (client) => {
     const { username, password } = req.body;
-    if (!username || !password) throw new Error('Username and password are required');
+    if (typeof username !== 'string' || !username.trim() || typeof password !== 'string'
+        || password.trim().length < 12 || password.length > 256)
+      throw new Error('Choose a username and a password of 12–256 characters');
     const { salt, hash } = portal.makeAccount(password);
     await client.query(
       `INSERT INTO portal_accounts (student_id, username, password_hash, password_salt)
@@ -893,9 +901,9 @@ app.get('/login', (req, res) => {
   res.type('html').send(LOGIN_PAGE_HTML);
 });
 
-app.post('/login', async (req, res) => {
+app.post('/login', limitLogin, async (req, res) => {
   try {
-    await auth.requestLoginLink(pool, `https://${req.get('host')}`);
+    await auth.requestLoginLink(pool, process.env.APP_URL || 'https://mokiniai.onrender.com');
     res.json({ ok: true });
   } catch (e) {
     res.status(400).json({ error: e.message });
@@ -913,15 +921,34 @@ app.get('/login/verify', async (req, res) => {
 // Entirely separate login from the tutor's — see the /portal exemption in
 // basicAuth above. Every route here re-derives the student id from the
 // portal session cookie itself; nothing is ever trusted from the request body.
-app.post('/portal/login', async (req, res) => {
+// Limit expensive password checks per account and per process.
+const attempts = new Map();
+let windowStart = 0, total = 0;
+function limitLogin(req, res, next) {
+  if (Date.now() - windowStart >= 60000) {
+    attempts.clear();
+    windowStart = Date.now();
+    total = 0;
+  }
+  const key = req.path === '/login' ? 'email' : 'student:' + String(req.body?.username);
+  const count = attempts.get(key) || 0;
+  if (count >= 6 || (key !== 'email' && ++total > 60))
+    return res.status(429).json({ error: 'Please wait one minute before trying again.' });
+  attempts.set(key, count + 1);
+  return next();
+}
+
+app.post('/portal/login', limitLogin, async (req, res) => {
   try {
     const { username, password } = req.body;
+    if (typeof username !== 'string' || typeof password !== 'string' || password.length > 256)
+      return res.status(400).json({ error: 'Invalid credentials' });
     const { rows } = await pool.query('SELECT * FROM portal_accounts WHERE username=$1', [username || '']);
     const acct = rows[0];
     if (!acct || !portal.verifyPassword(password || '', acct.password_salt, acct.password_hash)) {
       return res.status(401).json({ error: 'Wrong username or password' });
     }
-    portal.setPortalSessionCookie(res, acct.student_id);
+    portal.setPortalSessionCookie(res, acct.student_id, acct.password_salt);
     res.json({ ok: true });
   } catch (e) {
     res.status(500).json({ error: 'Login failed' });
@@ -934,28 +961,29 @@ app.post('/portal/logout', (req, res) => {
 });
 
 app.get('/portal/state', async (req, res) => {
-  const studentId = portal.getPortalStudentId(req);
+  const studentId = await portal.getPortalStudentId(req, pool).catch(() => null);
   if (!studentId) return res.status(401).json({ error: 'Not logged in' });
   try {
-    const studentRes = await pool.query('SELECT * FROM students WHERE id=$1', [studentId]);
+    const studentRes = await pool.query('SELECT name, subject, grade FROM students WHERE id=$1', [studentId]);
     if (!studentRes.rows[0]) return res.status(404).json({ error: 'Not found' });
     const creditsRes = await pool.query('SELECT COALESCE(SUM(lessons_count),0) AS c FROM payments WHERE student_id=$1', [studentId]);
     const usedRes = await pool.query('SELECT COUNT(*) AS c FROM lessons WHERE via_prepay=true AND student_id=$1', [studentId]);
-    const lessonsRes = await pool.query('SELECT * FROM lessons WHERE student_id=$1 ORDER BY date, time', [studentId]);
-    const paymentsRes = await pool.query('SELECT * FROM payments WHERE student_id=$1 ORDER BY date DESC', [studentId]);
-    const payMap = {};
-    paymentsRes.rows.forEach(r => { payMap[r.id] = r; });
+    const lessonsRes = await pool.query('SELECT date, time, duration, subject, status, paid_cash, via_prepay FROM lessons WHERE student_id=$1 ORDER BY date, time', [studentId]);
     const requestsRes = await pool.query(
       'SELECT id, message, created_at FROM portal_requests WHERE student_id=$1 ORDER BY created_at DESC LIMIT 10',
       [studentId]
     );
 
     res.json({
-      student: mapStudent(studentRes.rows[0],
-        { [studentId]: Number(creditsRes.rows[0].c) },
-        { [studentId]: Number(usedRes.rows[0].c) }),
-      lessons: lessonsRes.rows.map(r => mapLesson(r, payMap)),
-      payments: paymentsRes.rows.map(mapPayment),
+      student: {
+        name: studentRes.rows[0].name, subject: studentRes.rows[0].subject,
+        grade: studentRes.rows[0].grade || '',
+        prepaidBalance: Number(creditsRes.rows[0].c) - Number(usedRes.rows[0].c),
+      },
+      lessons: lessonsRes.rows.map(r => ({
+        date: r.date, time: r.time, duration: r.duration, subject: r.subject,
+        status: r.status, paidCash: r.paid_cash, viaPrepay: r.via_prepay,
+      })),
       requests: requestsRes.rows.map(r => ({ id: r.id, message: r.message, createdAt: r.created_at })),
       availability: AVAILABILITY,
     });
@@ -966,10 +994,10 @@ app.get('/portal/state', async (req, res) => {
 });
 
 app.post('/portal/request', async (req, res) => {
-  const studentId = portal.getPortalStudentId(req);
+  const studentId = await portal.getPortalStudentId(req, pool).catch(() => null);
   if (!studentId) return res.status(401).json({ error: 'Not logged in' });
   const { message } = req.body;
-  if (!message || !message.trim()) return res.status(400).json({ error: 'Write a message first' });
+  if (typeof message !== 'string' || !message.trim() || message.length > 2000) return res.status(400).json({ error: 'Write a message first' });
   await pool.query(
     'INSERT INTO portal_requests (id, student_id, message, created_at) VALUES ($1,$2,$3,$4)',
     [crypto.randomUUID(), studentId, message.trim(), isoOf(new Date())]
@@ -977,8 +1005,9 @@ app.post('/portal/request', async (req, res) => {
   res.json({ ok: true });
 });
 
+module.exports = { app, pool };
 const PORT = process.env.PORT || 3000;
-initDb()
+if (require.main === module) initDb()
   .then(() => app.listen(PORT, () => console.log(`Tutoring tracker running on port ${PORT}`)))
   .catch((err) => {
     console.error('Failed to initialize database:', err.message);

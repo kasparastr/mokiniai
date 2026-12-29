@@ -1221,14 +1221,14 @@ function studentModalHTML() {
           <div><span class="prepay-l">${f.hasPortal ? 'Portal access is set up' : 'No portal access yet'}</span></div>
           ${portalForm ? '' : `<button class="btn sm ${f.hasPortal ? '' : 'pri'}" data-a="open-portal-form">${f.hasPortal ? 'Change login' : 'Grant access'}</button>`}
         </div>
-        <p class="prepay-x">Lets ${esc(f.name)} sign in at <b>/portal</b> to see their own lessons, credits and lesson availability — nothing about any other student.</p>
+        <p class="prepay-x">Lets ${esc(f.name)} sign in at <b>/portal</b> to see their own lessons, credits and lesson availability — prices and private notes stay hidden.</p>
         ${f.hasPortal && !portalForm ? `<button class="btn sm dang-o" data-a="ask-revoke-portal" data-id="${f.id}">Revoke access</button>` : ''}
         ${portalForm ? `
           <div class="prepay-form">
             <label class="fl">Username</label>
             <input type="text" data-f="portalUsername" value="${esc(portalForm.username)}" placeholder="e.g. vytis">
             <label class="fl">Password</label>
-            <input type="text" data-f="portalPassword" value="${esc(portalForm.password)}" placeholder="Pick something simple">
+            <input type="password" autocomplete="new-password" data-f="portalPassword" value="${esc(portalForm.password)}" placeholder="At least 12 characters">
             <div class="acts">
               <button class="btn" data-a="cancel-portal-form">Cancel</button>
               <button class="btn pri grow" data-a="save-portal-form">Save login</button>
@@ -1370,6 +1370,7 @@ async function savePrepay() {
 async function savePortalAccount() {
   const f = studentModal, p = portalForm;
   if (!p || !p.username.trim() || !p.password.trim()) return;
+  if (p.password.trim().length < 12 || p.password.trim().length > 256) return alert('Use 12–256 characters for the student password.');
   const id = f.id;
   const body = JSON.stringify({ username: p.username.trim(), password: p.password.trim() });
   portalForm = null;
