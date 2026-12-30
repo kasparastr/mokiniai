@@ -909,8 +909,9 @@ const LOGIN_PAGE_HTML = `<!doctype html>
     <div class="mark"><svg viewBox="0 0 24 24"><path d="M4 19.5V6a2 2 0 0 1 2-2h11.5v14H6a2 2 0 0 0-2 2Zm0 0a2 2 0 0 0 2 2h13.5" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
     <h1>Coachly</h1>
     <p>Tutor sign-in</p>
-    <form id="passwordForm">
-      <input type="password" id="password" autocomplete="current-password" aria-label="Tutor password" placeholder="Tutor password" required style="width:100%;padding:12px;border:1px solid var(--line);border-radius:8px;font-size:16px;margin-bottom:10px">
+    <form id="passwordForm" method="post" action="/login/password" autocomplete="on">
+      <input type="text" name="username" autocomplete="username" value="bybys" aria-label="Tutor account" tabindex="-1" style="position:absolute;width:1px;height:1px;clip-path:inset(50%)">
+      <input type="password" id="password" name="password" autocomplete="current-password" aria-label="Tutor password" placeholder="Tutor password" required style="width:100%;padding:12px;border:1px solid var(--line);border-radius:8px;font-size:16px;margin-bottom:10px">
       <button>Sign in</button>
     </form>
     <p style="margin:20px 0"><a style="color:var(--green)" href="/portal/">Student sign-in</a></p>

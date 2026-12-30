@@ -54,7 +54,9 @@ test('student isolation, tutor gate, password changes and revocation', async () 
   assert.equal((await call('GET','/',cookie)).location, '/login');
   const page = await call('GET','/login',cookie);
   assert.match(page.data, /Student sign-in/);
-  assert.match(page.data, /id="passwordForm"/);
+  assert.match(page.data, /id="passwordForm" method="post" action="\/login\/password"/);
+  assert.match(page.data, /name="username" autocomplete="username" value="bybys"/);
+  assert.match(page.data, /name="password" autocomplete="current-password"/);
   assert.doesNotMatch(page.data, /app\.js|Earned|Forecast|\/api\/state/);
   delete process.env.SESSION_SECRET;
   const signIn = password => call('POST','/login/password','',{password});
