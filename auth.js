@@ -1,14 +1,8 @@
 const crypto = require('crypto');
 
-// Passwordless login, alongside the existing APP_PASSWORD gate rather than
-// replacing it: visiting /login emails a one-time link to a single fixed
-// address (LOGIN_EMAIL — there's only one user, so no email input, which
-// also means this endpoint can be public without becoming a way to spam
-// arbitrary inboxes). Clicking it sets a signed session cookie that lets
-// requests skip the basic-auth prompt entirely.
-
+// Both tutor sign-in methods issue a signed, short-lived session.
 const TOKEN_TTL_MS = 15 * 60 * 1000;
-const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const SESSION_TTL_MS = 8 * 60 * 60 * 1000;
 const RESEND_COOLDOWN_MS = 60 * 1000;
 const SESSION_COOKIE = 'pamoka_session';
 
@@ -16,8 +10,9 @@ function isConfigured() {
   return !!(process.env.RESEND_API_KEY && process.env.LOGIN_EMAIL && process.env.SESSION_SECRET);
 }
 
+const fallback = crypto.randomBytes(32);
 function sign(value) {
-  return crypto.createHmac('sha256', process.env.SESSION_SECRET || '').update(value).digest('hex');
+  return crypto.createHmac('sha256', process.env.SESSION_SECRET || fallback).update(JSON.stringify(['tutor', process.env.APP_PASSWORD, value])).digest('hex');
 }
 
 function parseCookies(header) {
@@ -25,13 +20,13 @@ function parseCookies(header) {
   (header || '').split(';').forEach((part) => {
     const idx = part.indexOf('=');
     if (idx === -1) return;
-    out[part.slice(0, idx).trim()] = decodeURIComponent(part.slice(idx + 1).trim());
+    try { out[part.slice(0, idx).trim()] = decodeURIComponent(part.slice(idx + 1).trim()); } catch { /* Ignore malformed cookies. */ }
   });
   return out;
 }
 
 function hasValidSession(req) {
-  if (!process.env.SESSION_SECRET) return false;
+  if (!isConfigured() && !process.env.APP_PASSWORD?.trim()) return false;
   const cookies = parseCookies(req.headers.cookie);
   const raw = cookies[SESSION_COOKIE];
   if (!raw) return false;
@@ -86,4 +81,8 @@ async function verifyToken(pool, token) {
   return Number(rows[0].expires_at) > Date.now();
 }
 
-module.exports = { isConfigured, hasValidSession, setSessionCookie, requestLoginLink, verifyToken };
+function clearSession(res) {
+  res.append('Set-Cookie', SESSION_COOKIE + '=; HttpOnly; Secure; SameSite=Lax; Max-Age=0; Path=/');
+}
+
+module.exports = { clearSession, isConfigured, hasValidSession, setSessionCookie, requestLoginLink, verifyToken };

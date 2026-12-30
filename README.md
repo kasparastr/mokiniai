@@ -40,11 +40,9 @@ git push -u origin main
    - **Start Command:** `npm start`
 4. Under **Environment**, add:
    - `DATABASE_URL` — the Neon connection string from step 1
-   - `APP_PASSWORD` — any password you choose (strongly recommended — without
-     it, anyone with your URL can see and edit your data)
+   - `APP_PASSWORD` — a strong, unique tutor password. Without this, only configured email login can open the dashboard.
 5. **Create Web Service**. First deploy takes a couple of minutes.
-6. Open the `.onrender.com` URL Render gives you. Your browser will prompt
-   for a username (leave blank) and the `APP_PASSWORD` you set.
+6. Open the `.onrender.com` URL Render gives you. Enter APP_PASSWORD on the tutor sign-in page. Sign out before sharing a device.
 
 That's it — it's a real, independent website at that point. Add it to your
 phone's home screen for an app-like icon.
@@ -65,3 +63,13 @@ phone's home screen for an app-like icon.
 - **Data model:** two tables, `students` and `lessons` (see `server.js` for
   the schema). Rate is per-hour per student; a lesson's amount auto-fills
   from rate × duration and can be edited per lesson.
+
+## Student access
+
+In Students, edit an existing student and use Grant access. Share a unique username
+and password (12–256 characters) privately and send the student to /portal/.
+Change login or Revoke access invalidates previous student sessions on the next request.
+Existing student sessions require a fresh login after upgrading. Students see payment
+status and credits but no prices, totals or tutor notes. Keep the tutor browser profile private.
+For email login on another domain set APP_URL to the trusted HTTPS origin.
+Run node --test after installing dependencies. Tests use synthetic records only.
