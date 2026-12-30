@@ -176,6 +176,48 @@ async function initDb() {
       created_at TEXT NOT NULL
     );
   `);
+  await archiveDuplicateLessons();
+}
+
+// Keep the full original row for recovery. Only generated occurrences of
+// the same rule with identical scheduling and price can be consolidated.
+async function archiveDuplicateLessons() {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query('LOCK TABLE lessons IN SHARE ROW EXCLUSIVE MODE');
+    await client.query(`CREATE TABLE IF NOT EXISTS lesson_duplicate_archive (
+      lesson_id text PRIMARY KEY, kept_id text NOT NULL,
+      original jsonb NOT NULL, archived_at timestamptz NOT NULL DEFAULT now()
+    )`);
+    const result = await client.query(`
+      WITH candidates AS (
+        SELECT id, google_event_id,
+          (paid_cash IS FALSE AND via_prepay IS FALSE AND covered_by IS NULL
+           AND coalesce(notes,'') = '' AND status = 'scheduled') AS disposable,
+          curriculum_id, student_id, date, time, duration, subject, amount
+        FROM lessons WHERE curriculum_id IS NOT NULL AND status IN ('scheduled','completed')
+      ), ranked AS (
+        SELECT id, disposable, first_value(id) OVER (
+          PARTITION BY curriculum_id, student_id, date, time, duration, subject, amount
+          ORDER BY disposable, google_event_id COLLATE "C" NULLS LAST, id
+        ) AS kept_id FROM candidates
+      ), removed AS (
+        DELETE FROM lessons l USING ranked r
+        WHERE l.id = r.id AND r.disposable AND r.id <> r.kept_id
+        RETURNING l.id, r.kept_id, to_jsonb(l) AS original
+      )
+      INSERT INTO lesson_duplicate_archive (lesson_id, kept_id, original)
+      SELECT id, kept_id, original FROM removed
+    `);
+    await client.query('COMMIT');
+    console.log('Duplicate scheduled lessons archived:', result.rowCount);
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw error;
+  } finally {
+    client.release();
+  }
 }
 
 // A fixed weekly rule shown to students, not derived from the calendar:
@@ -200,6 +242,11 @@ function fromIso(iso) {
 // Materialise curriculum slots into real lessons across a rolling window.
 // Existing lessons and skipped weeks are left untouched, so this is safe to
 // run on every request.
+// Acquire before reading or editing the rolling window, across all processes.
+async function lockSchedule(client) {
+  await client.query('SELECT pg_advisory_xact_lock(174926, 1)');
+}
+
 async function syncCurriculum(client) {
   const today = new Date(); today.setHours(0, 0, 0, 0);
   const todayIso = isoOf(today);
@@ -382,6 +429,7 @@ async function mutate(res, fn) {
   const googleDeletes = [];
   try {
     await client.query('BEGIN');
+    await lockSchedule(client);
     const studentId = await fn(client, googleDeletes);
     await syncCurriculum(client);
     if (studentId) await reconcileStudent(client, studentId);
@@ -406,6 +454,7 @@ app.get('/api/state', async (req, res) => {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
+    await lockSchedule(client);
     await syncCurriculum(client);
     const state = await fullState(client);
     await client.query('COMMIT');
