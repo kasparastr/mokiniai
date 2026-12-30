@@ -42,8 +42,7 @@ git push -u origin main
    - `DATABASE_URL` — the Neon connection string from step 1
    - `APP_PASSWORD` — a strong, unique tutor password. Without this, only configured email login can open the dashboard.
 5. **Create Web Service**. First deploy takes a couple of minutes.
-6. Open the `.onrender.com` URL Render gives you. Your browser will prompt
-   for a username (leave blank) and the `APP_PASSWORD` you set.
+6. Open the `.onrender.com` URL Render gives you. Enter APP_PASSWORD on the tutor sign-in page. Sign out before sharing a device.
 
 That's it — it's a real, independent website at that point. Add it to your
 phone's home screen for an app-like icon.

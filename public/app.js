@@ -126,6 +126,11 @@ async function call(path, options) {
     headers: { 'Content-Type': 'application/json' },
     ...options,
   });
+  if (res.status === 401) {
+    document.body.replaceChildren();
+    location.replace('/login');
+    throw new Error('Sign in again');
+  }
   const data = await res.json().catch(() => null);
   if (!res.ok) throw new Error((data && data.error) || 'Request failed');
   return data;
@@ -375,6 +380,7 @@ function header() {
     <header class="hdr">
       <div class="hdr-top">
         <h1>${APP_NAME}</h1>
+        <form method="post" action="/logout" style="margin-left:auto"><button class="btn sm">Sign out</button></form>
         ${state.busy ? '<span class="dot-busy" aria-label="Saving"></span>' : ''}
       </div>
       ${state.error ? `<div class="banner err">${esc(state.error)}</div>` : ''}
@@ -1904,3 +1910,6 @@ setInterval(() => {
   state.loaded = true;
   render();
 })();
+
+window.addEventListener('pagehide', () => { document.documentElement.hidden = true; });
+window.addEventListener('pageshow', event => { if (event.persisted) location.reload(); });

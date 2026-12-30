@@ -9,38 +9,22 @@ const portal = require('./portal');
 const app = express();
 
 // All routes are tutor-only except these explicit public endpoints.
-const publicPaths = new Set(['/login', '/login/verify', '/privacy', '/portal',
+const publicPaths = new Set(['/login/password', '/logout', '/login', '/login/verify', '/privacy', '/portal',
   '/portal/index.html', '/portal/portal.js', '/portal/login', '/portal/logout',
   '/portal/state', '/portal/request']);
 
-function basicAuth(req, res, next) {
+function requireTutor(req, res, next) {
   res.set({ 'Cache-Control': 'private, no-store', 'Referrer-Policy': 'no-referrer',
     'X-Frame-Options': 'DENY', 'X-Content-Type-Options': 'nosniff' });
   if (req.headers['sec-fetch-site'] === 'cross-site' && !['GET','HEAD'].includes(req.method))
     return res.sendStatus(403);
   if (publicPaths.has(req.path.replace(/\/$/, ''))) return next();
   if (auth.hasValidSession(req)) return next();
-  const password = process.env.APP_PASSWORD;
-  if (!password || !password.trim()) {
-    if (req.path === '/' && auth.isConfigured()) return res.redirect('/login');
-    return res.status(401).send('Tutor authentication required');
-  }
-  const header = req.headers.authorization || '';
-  const token = header.split(' ')[1] || '';
-  let decoded = '';
-  try {
-    decoded = Buffer.from(token, 'base64').toString('utf8');
-  } catch (e) {
-    decoded = '';
-  }
-  const idx = decoded.indexOf(':');
-  const provided = idx >= 0 ? decoded.slice(idx + 1) : '';
-  if (/^Basic /i.test(header) && Buffer.byteLength(provided) === Buffer.byteLength(password)
-      && crypto.timingSafeEqual(Buffer.from(provided), Buffer.from(password))) return next();
-  res.set('WWW-Authenticate', 'Basic realm="Tutoring Tracker"');
-  return res.status(401).send('Authentication required');
+  if (req.method === 'GET' && ['/', '/index.html'].includes(req.path))
+    return res.redirect('/login');
+  return res.status(401).json({ error: 'Tutor sign-in required' });
 }
-app.use(basicAuth);
+app.use(requireTutor);
 
 app.use(express.json());
 app.use(express.static(path.join(__dirname, 'public')));
@@ -831,7 +815,7 @@ app.get('/privacy', (req, res) => {
 </body></html>`);
 });
 
-// ---------- Passwordless login (alongside the password gate, not instead) ----------
+// ---------- Tutor sign-in ----------
 const LOGIN_PAGE_HTML = `<!doctype html>
 <html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Coachly</title>
@@ -875,11 +859,28 @@ const LOGIN_PAGE_HTML = `<!doctype html>
   <div class="card">
     <div class="mark"><svg viewBox="0 0 24 24"><path d="M4 19.5V6a2 2 0 0 1 2-2h11.5v14H6a2 2 0 0 0-2 2Zm0 0a2 2 0 0 0 2 2h13.5" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
     <h1>Coachly</h1>
-    <p>No password to remember — we'll email you a one-time link instead.</p>
+    <p>Tutor sign-in</p>
+    <form id="passwordForm">
+      <input type="password" id="password" autocomplete="current-password" aria-label="Tutor password" placeholder="Tutor password" required style="width:100%;padding:12px;border:1px solid var(--line);border-radius:8px;font-size:16px;margin-bottom:10px">
+      <button>Sign in</button>
+    </form>
+    <p style="margin:20px 0"><a style="color:var(--green)" href="/portal/">Student sign-in</a></p>
     <button id="btn" onclick="send()">Send me a login link</button>
     <div id="msg" class="msg"></div>
   </div>
   <script>
+    document.querySelector('#passwordForm')?.addEventListener('submit', async event => {
+      event.preventDefault();
+      const msg = document.querySelector('#msg');
+      try {
+        const response = await fetch('/login/password', { method:'POST',
+          headers:{'Content-Type':'application/json'},
+          body:JSON.stringify({password:document.querySelector('#password').value}) });
+        if (response.ok) return location.replace('/');
+        msg.textContent = response.status === 429 ? 'Please wait one minute.' : 'Sign-in failed.';
+      } catch { msg.textContent = 'Could not connect. Try again.'; }
+      msg.className = 'msg show err';
+    });
     async function send() {
       const btn = document.getElementById('btn');
       const msg = document.getElementById('msg');
@@ -898,7 +899,26 @@ const LOGIN_PAGE_HTML = `<!doctype html>
 </body></html>`;
 
 app.get('/login', (req, res) => {
-  res.type('html').send(LOGIN_PAGE_HTML);
+  let html = LOGIN_PAGE_HTML;
+  if (!auth.isConfigured()) html = html.replace(/<button id="btn".*?<\/button>/, '');
+  if (!process.env.APP_PASSWORD?.trim()) html = html.replace(/<form[^]*?<\/form>/, '');
+  res.type('html').send(html);
+});
+
+app.post('/logout', (req, res) => {
+  auth.clearSession(res);
+  res.redirect(303, '/login');
+});
+
+app.post('/login/password', limitLogin, (req, res) => {
+  const expected = process.env.APP_PASSWORD;
+  const supplied = req.body?.password;
+  if (!expected?.trim() || typeof supplied !== 'string'
+      || Buffer.byteLength(expected) !== Buffer.byteLength(supplied)
+      || !crypto.timingSafeEqual(Buffer.from(expected), Buffer.from(supplied)))
+    return res.status(401).json({ error: 'Sign-in failed' });
+  auth.setSessionCookie(res);
+  res.json({ ok: true });
 });
 
 app.post('/login', limitLogin, async (req, res) => {
@@ -919,7 +939,7 @@ app.get('/login/verify', async (req, res) => {
 
 // ---------- Student portal (own account, own data only) ----------
 // Entirely separate login from the tutor's — see the /portal exemption in
-// basicAuth above. Every route here re-derives the student id from the
+// requireTutor above. Every route here re-derives the student id from the
 // portal session cookie itself; nothing is ever trusted from the request body.
 // Limit expensive password checks per account and per process.
 const attempts = new Map();
@@ -930,9 +950,9 @@ function limitLogin(req, res, next) {
     windowStart = Date.now();
     total = 0;
   }
-  const key = req.path === '/login' ? 'email' : 'student:' + String(req.body?.username);
+  const key = req.path.startsWith('/login') ? req.path.replace(/\/$/, '') : 'student:' + String(req.body?.username);
   const count = attempts.get(key) || 0;
-  if (count >= 6 || (key !== 'email' && ++total > 60))
+  if (count >= 6 || (key.startsWith('student:') && ++total > 60))
     return res.status(429).json({ error: 'Please wait one minute before trying again.' });
   attempts.set(key, count + 1);
   return next();
@@ -949,6 +969,7 @@ app.post('/portal/login', limitLogin, async (req, res) => {
       return res.status(401).json({ error: 'Wrong username or password' });
     }
     portal.setPortalSessionCookie(res, acct.student_id, acct.password_salt);
+    auth.clearSession(res);
     res.json({ ok: true });
   } catch (e) {
     res.status(500).json({ error: 'Login failed' });

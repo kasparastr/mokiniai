@@ -7,12 +7,15 @@ const portal = require('./portal');
 async function call(method, path, cookie = '', body = {}, authorization = '') {
   const req = { path, method, headers: { cookie, authorization }, body, query: { studentId: 'bob' } };
   const res = {
+    type() { return this; },
+    redirect(url) { this.location = url; this.code = 302; },
+    append(k,v) { this[k] = [this[k],v].join(';'); },
     code: 200, set() {}, setHeader(k,v) { this[k] = v; },
     status(code) { this.code = code; return this; },
     send(data) { this.data = data; }, json(data) { this.data = data; },
   };
   const stack = app._router.stack;
-  const gate = stack.find(x => x.handle.name === 'basicAuth');
+  const gate = stack.find(x => x.handle.name === 'requireTutor');
   const route = stack.find(x => x.route?.path === path && x.route.methods[method.toLowerCase()]);
   const handlers = [gate.handle, ...(route?.route.stack || []).map(x => x.handle)];
   function next() {
@@ -43,13 +46,24 @@ test('student isolation, tutor gate, password changes and revocation', async () 
   const login = password => call('POST','/portal/login','',{ username: 'alice', password });
   assert.equal((await login('wrong')).code, 401);
   const cookie = (await login('alice-test-password'))['Set-Cookie'].split(';')[0];
-  for (const path of ['/', '/api/state', '/app.js', '/auth/google']) {
+  for (const path of ['/api/state', '/app.js', '/auth/google']) {
     assert.equal((await call('GET', path, cookie)).code, 401);
   }
   assert.equal((await call('POST','/api/reset',cookie)).code, 401);
   process.env.APP_PASSWORD = 'test-tutor-password';
-  assert.equal((await call('GET','/',cookie)).code, 401);
-  assert.ok((await call('GET','/','','','Basic ' + Buffer.from(':test-tutor-password').toString('base64'))).allowed);
+  assert.equal((await call('GET','/',cookie)).location, '/login');
+  const page = await call('GET','/login',cookie);
+  assert.match(page.data, /Student sign-in/);
+  assert.match(page.data, /id="passwordForm"/);
+  assert.doesNotMatch(page.data, /app\.js|Earned|Forecast|\/api\/state/);
+  delete process.env.SESSION_SECRET;
+  const signIn = password => call('POST','/login/password','',{password});
+  assert.equal((await signIn('wrong')).code, 401);
+  const tutor = (await signIn(process.env.APP_PASSWORD))['Set-Cookie'].split(';')[0];
+  assert.ok((await call('GET','/',tutor)).allowed);
+  process.env.APP_PASSWORD = 'changed';
+  assert.equal((await call('GET','/',tutor)).location, '/login');
+  process.env.SESSION_SECRET = 'test-secret';
   const state = c => call('GET','/portal/state',c);
   assert.equal((await state('')).code, 401);
   assert.equal((await state(cookie.replace('alice','bob'))).code, 401);
